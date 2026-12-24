@@ -5,7 +5,8 @@
 // Code generated from Go 1.26.5 commit c19862e5f8415b4f24b189d065ed739517c548ba; DO NOT EDIT.
 // Local changes, none of which affect the output: matchLen compares eight bytes
 // at a time, the Huffman sorts use slices.SortFunc, findMatch keeps values in
-// locals and EncodeConcurrently can entropy code on a second goroutine.
+// locals, EncodeConcurrently can entropy code on a second goroutine and matches
+// can be found ahead on other goroutines (ahead.go).
 
 package go126flate
 
@@ -135,6 +136,12 @@ type compressor struct {
 	encoding    chan error
 	spareTokens []token
 	blockInput  []byte
+
+	// Matches found ahead, see ahead.go.
+	shifted   int64 // offset in the input of window[0]
+	ahead     *Matches
+	recording bool // fill in ahead instead of producing output
+	flushed   bool
 }
 
 func (d *compressor) fillDeflate(b []byte) int {
@@ -148,6 +155,7 @@ func (d *compressor) fillDeflate(b []byte) int {
 		} else {
 			d.blockStart = math.MaxInt32
 		}
+		d.shifted += windowSize
 		d.hashOffset += windowSize
 		if d.hashOffset > maxHashOffset {
 			delta := d.hashOffset - 1
@@ -184,6 +192,9 @@ func (d *compressor) writeBlock(tokens []token, index int) error {
 			window = d.window[d.blockStart:index]
 		}
 		d.blockStart = index
+		if d.recording {
+			return nil
+		}
 		if d.concurrent {
 			return d.writeBlockConcurrently(tokens, window)
 		}
@@ -506,7 +517,7 @@ Loop:
 		if d.chainHead-d.hashOffset >= minIndex &&
 			(d.fastSkipHashing != skipNever && lookahead > minMatchLength-1 ||
 				d.fastSkipHashing == skipNever && lookahead > prevLength && prevLength < d.lazy) {
-			if newLength, newOffset, ok := d.findMatch(d.index, d.chainHead-d.hashOffset, minMatchLength-1, lookahead); ok {
+			if newLength, newOffset, ok := d.match(lookahead); ok {
 				d.length = newLength
 				d.offset = newOffset
 			}
@@ -627,6 +638,9 @@ func (d *compressor) syncFlush() error {
 	if d.err != nil {
 		return d.err
 	}
+	// Flushing leaves positions out of the hash chains, so matches found
+	// ahead no longer apply.
+	d.flushed, d.ahead = true, nil
 	d.sync = true
 	d.step(d)
 	if d.err == nil {
@@ -677,6 +691,7 @@ func (d *compressor) init(w io.Writer, level int) (err error) {
 func (d *compressor) reset(w io.Writer) {
 	_ = d.waitBlock() // errors belong to the stream being discarded
 	d.w.reset(w)
+	d.shifted, d.ahead, d.flushed = 0, nil, false
 	d.sync = false
 	d.err = nil
 	switch d.compressionLevel.level {
