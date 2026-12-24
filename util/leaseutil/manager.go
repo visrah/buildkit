@@ -95,6 +95,26 @@ func WithNamespace(lm leases.Manager, ns string) *Manager {
 type Manager struct {
 	manager leases.Manager
 	ns      string
+	tx      TransactionFunc
+}
+
+// TransactionFunc runs fn so that the lease operations made with the context it
+// receives are committed together, or not at all if fn fails.
+type TransactionFunc func(ctx context.Context, fn func(context.Context) error) error
+
+// WithTransactions returns a manager whose Transaction uses tx.
+func (l *Manager) WithTransactions(tx TransactionFunc) *Manager {
+	return &Manager{manager: l.manager, ns: l.ns, tx: tx}
+}
+
+// Transaction runs fn in one transaction if the manager supports it. Without
+// support, the operations made by fn are applied one by one. fn must only
+// perform operations of this manager.
+func (l *Manager) Transaction(ctx context.Context, fn func(context.Context) error) error {
+	if l.tx == nil {
+		return fn(ctx)
+	}
+	return l.tx(ctx, fn)
 }
 
 func (l *Manager) Namespace() string {
@@ -102,7 +122,7 @@ func (l *Manager) Namespace() string {
 }
 
 func (l *Manager) WithNamespace(ns string) *Manager {
-	return WithNamespace(l.manager, ns)
+	return &Manager{manager: l.manager, ns: ns, tx: l.tx}
 }
 
 func (l *Manager) Create(ctx context.Context, opts ...leases.Opt) (leases.Lease, error) {

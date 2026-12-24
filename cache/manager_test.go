@@ -167,7 +167,7 @@ func newCacheManager(ctx context.Context, t testing.TB, opt cmOpt) (co *cmOut, c
 
 	c := mdb.ContentStore()
 	store = containerdsnapshot.NewContentStore(c, ns)
-	lm := leaseutil.WithNamespace(ctdmetadata.NewLeaseManager(mdb), ns)
+	lm := leaseutil.WithNamespace(ctdmetadata.NewLeaseManager(mdb), ns).WithTransactions(leaseutil.MetadataTransactions(mdb))
 	applier := winlayers.NewFileSystemApplierWithWindows(store, apply.NewFileSystemApplier(store))
 	differ := winlayers.NewWalkingDiffWithWindows(store, walking.NewWalkingDiff(store))
 
@@ -4282,4 +4282,34 @@ func TestNewRecordsCommitOnce(t *testing.T) {
 	}
 	require.ElementsMatch(t, []string{"example.com/a:1", "example.com/b:1"}, rec.getImageRefs())
 	require.NoError(t, ref.Release(ctx))
+}
+
+// A record's lease is committed with its resources, so a failure leaves none.
+func TestRecordLeaseIsAtomic(t *testing.T) {
+	t.Parallel()
+	ctx := namespaces.WithNamespace(t.Context(), "buildkit-test")
+
+	co, cleanup, err := newCacheManager(ctx, t, cmOpt{})
+	require.NoError(t, err)
+	t.Cleanup(cleanup)
+	cm := co.manager.(*cacheManager)
+
+	expected := errors.New("broken")
+	err = cm.createRecordLease(ctx, "failed", func(ctx context.Context, l leases.Lease) error {
+		require.NoError(t, cm.LeaseManager.AddResource(ctx, l, leases.Resource{ID: "snap", Type: "snapshots/native"}))
+		return expected
+	})
+	require.ErrorIs(t, err, expected)
+
+	require.NoError(t, cm.createRecordLease(ctx, "created", func(ctx context.Context, l leases.Lease) error {
+		return cm.LeaseManager.AddResource(ctx, l, leases.Resource{ID: "snap", Type: "snapshots/native"})
+	}))
+
+	ls, err := co.lm.List(ctx)
+	require.NoError(t, err)
+	require.Len(t, ls, 1)
+	require.Equal(t, "created", ls[0].ID)
+	resources, err := co.lm.ListResources(ctx, ls[0])
+	require.NoError(t, err)
+	require.Len(t, resources, 1)
 }

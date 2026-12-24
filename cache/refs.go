@@ -1582,25 +1582,33 @@ func (cr *cacheRecord) finalize(ctx context.Context) error {
 	// mutable snapshot gone while the record still points to it.
 	ctx = context.WithoutCancel(ctx)
 
-	_, err := cr.cm.LeaseManager.Create(ctx, func(l *leases.Lease) error {
-		l.ID = cr.ID()
-		l.Labels = map[string]string{
-			"containerd.io/gc.flat": time.Now().UTC().Format(time.RFC3339Nano),
+	var addFailed bool
+	err := cr.cm.leaseTransaction(ctx, func(ctx context.Context) error {
+		_, err := cr.cm.LeaseManager.Create(ctx, func(l *leases.Lease) error {
+			l.ID = cr.ID()
+			l.Labels = map[string]string{
+				"containerd.io/gc.flat": time.Now().UTC().Format(time.RFC3339Nano),
+			}
+			return nil
+		})
+		if err != nil && !errors.Is(err, cerrdefs.ErrAlreadyExists) { // migrator adds leases for everything
+			return errors.Wrap(err, "failed to create lease")
+		}
+
+		if err := cr.cm.LeaseManager.AddResource(ctx, leases.Lease{ID: cr.ID()}, leases.Resource{
+			ID:   cr.getSnapshotID(),
+			Type: "snapshots/" + cr.cm.Snapshotter.Name(),
+		}); err != nil {
+			addFailed = true
+			return errors.Wrapf(err, "failed to add snapshot %s to lease", cr.getSnapshotID())
 		}
 		return nil
 	})
 	if err != nil {
-		if !errors.Is(err, cerrdefs.ErrAlreadyExists) { // migrator adds leases for everything
-			return errors.Wrap(err, "failed to create lease")
+		if addFailed {
+			_ = cr.cm.LeaseManager.Delete(ctx, leases.Lease{ID: cr.ID()})
 		}
-	}
-
-	if err := cr.cm.LeaseManager.AddResource(ctx, leases.Lease{ID: cr.ID()}, leases.Resource{
-		ID:   cr.getSnapshotID(),
-		Type: "snapshots/" + cr.cm.Snapshotter.Name(),
-	}); err != nil {
-		_ = cr.cm.LeaseManager.Delete(ctx, leases.Lease{ID: cr.ID()})
-		return errors.Wrapf(err, "failed to add snapshot %s to lease", cr.getSnapshotID())
+		return err
 	}
 
 	if err := cr.cm.Snapshotter.Commit(ctx, cr.getSnapshotID(), mutable.getSnapshotID()); err != nil {

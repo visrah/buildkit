@@ -302,43 +302,31 @@ func (cm *cacheManager) GetByBlob(ctx context.Context, desc ocispecs.Descriptor,
 		go link.Release(context.WithoutCancel(ctx))
 	}
 
-	l, err := cm.LeaseManager.Create(ctx, func(l *leases.Lease) error {
-		l.ID = id
-		l.Labels = map[string]string{
-			"containerd.io/gc.flat": time.Now().UTC().Format(time.RFC3339Nano),
+	if err := cm.createRecordLease(ctx, id, func(ctx context.Context, l leases.Lease) error {
+		if err := cm.LeaseManager.AddResource(ctx, l, leases.Resource{
+			ID:   snapshotID,
+			Type: "snapshots/" + cm.Snapshotter.Name(),
+		}); err != nil && !cerrdefs.IsAlreadyExists(err) {
+			return errors.Wrapf(err, "failed to add snapshot %s to lease", id)
+		}
+		if desc.Digest != "" {
+			if err := cm.LeaseManager.AddResource(ctx, l, leases.Resource{
+				ID:   desc.Digest.String(),
+				Type: "content",
+			}); err != nil {
+				return errors.Wrapf(err, "failed to add blob %s to lease", id)
+			}
 		}
 		return nil
-	})
-	if err != nil {
-		return nil, errors.Wrap(err, "failed to create lease")
+	}); err != nil {
+		return nil, err
 	}
 
 	defer func() {
 		if rerr != nil {
-			ctx := context.WithoutCancel(ctx)
-			if err := cm.LeaseManager.Delete(ctx, leases.Lease{
-				ID: l.ID,
-			}); err != nil {
-				bklog.G(ctx).Errorf("failed to remove lease: %+v", err)
-			}
+			cm.deleteRecordLease(ctx, id)
 		}
 	}()
-
-	if err := cm.LeaseManager.AddResource(ctx, l, leases.Resource{
-		ID:   snapshotID,
-		Type: "snapshots/" + cm.Snapshotter.Name(),
-	}); err != nil && !cerrdefs.IsAlreadyExists(err) {
-		return nil, errors.Wrapf(err, "failed to add snapshot %s to lease", id)
-	}
-
-	if desc.Digest != "" {
-		if err := cm.LeaseManager.AddResource(ctx, leases.Lease{ID: id}, leases.Resource{
-			ID:   desc.Digest.String(),
-			Type: "content",
-		}); err != nil {
-			return nil, errors.Wrapf(err, "failed to add blob %s to lease", id)
-		}
-	}
 
 	md, _ := cm.getMetadata(id)
 
@@ -384,6 +372,53 @@ func (cm *cacheManager) GetByBlob(ctx context.Context, desc ocispecs.Descriptor,
 	}
 
 	return ref, nil
+}
+
+// leaseTransactor is implemented by lease managers that can commit several
+// operations together.
+type leaseTransactor interface {
+	Transaction(ctx context.Context, fn func(context.Context) error) error
+}
+
+// leaseTransaction runs the lease operations of fn in one transaction, if the
+// lease manager supports that.
+func (cm *cacheManager) leaseTransaction(ctx context.Context, fn func(context.Context) error) error {
+	if t, ok := cm.LeaseManager.(leaseTransactor); ok {
+		return t.Transaction(ctx, fn)
+	}
+	return fn(ctx)
+}
+
+// createRecordLease creates the lease of a new record and lets addResources fill
+// it. No lease is left behind on error.
+func (cm *cacheManager) createRecordLease(ctx context.Context, id string, addResources func(context.Context, leases.Lease) error) error {
+	var created bool
+	err := cm.leaseTransaction(ctx, func(ctx context.Context) error {
+		l, err := cm.LeaseManager.Create(ctx, func(l *leases.Lease) error {
+			l.ID = id
+			l.Labels = map[string]string{
+				"containerd.io/gc.flat": time.Now().UTC().Format(time.RFC3339Nano),
+			}
+			return nil
+		})
+		if err != nil {
+			return errors.Wrap(err, "failed to create lease")
+		}
+		created = true
+		return addResources(ctx, l)
+	})
+	if err != nil && created {
+		cm.deleteRecordLease(ctx, id)
+	}
+	return err
+}
+
+func (cm *cacheManager) deleteRecordLease(ctx context.Context, id string) {
+	ctx = context.WithoutCancel(ctx)
+	// Not found if the transaction creating it was rolled back.
+	if err := cm.LeaseManager.Delete(ctx, leases.Lease{ID: id}); err != nil && !cerrdefs.IsNotFound(err) {
+		bklog.G(ctx).Errorf("failed to remove lease: %+v", err)
+	}
 }
 
 // init loads all snapshots from metadata state and tries to load the records
@@ -667,35 +702,25 @@ func (cm *cacheManager) New(ctx context.Context, s ImmutableRef, sess session.Gr
 		}
 	}()
 
-	l, err := cm.LeaseManager.Create(ctx, func(l *leases.Lease) error {
-		l.ID = id
-		l.Labels = map[string]string{
-			"containerd.io/gc.flat": time.Now().UTC().Format(time.RFC3339Nano),
+	snapshotID := id
+
+	if err := cm.createRecordLease(ctx, id, func(ctx context.Context, l leases.Lease) error {
+		if err := cm.LeaseManager.AddResource(ctx, l, leases.Resource{
+			ID:   snapshotID,
+			Type: "snapshots/" + cm.Snapshotter.Name(),
+		}); err != nil && !cerrdefs.IsAlreadyExists(err) {
+			return errors.Wrapf(err, "failed to add snapshot %s to lease", snapshotID)
 		}
 		return nil
-	})
-	if err != nil {
-		return nil, errors.Wrap(err, "failed to create lease")
+	}); err != nil {
+		return nil, err
 	}
 
 	defer func() {
 		if err != nil {
-			ctx := context.WithoutCancel(ctx)
-			if err := cm.LeaseManager.Delete(ctx, leases.Lease{
-				ID: l.ID,
-			}); err != nil {
-				bklog.G(ctx).Errorf("failed to remove lease: %+v", err)
-			}
+			cm.deleteRecordLease(ctx, id)
 		}
 	}()
-
-	snapshotID := id
-	if err := cm.LeaseManager.AddResource(ctx, l, leases.Resource{
-		ID:   snapshotID,
-		Type: "snapshots/" + cm.Snapshotter.Name(),
-	}); err != nil && !cerrdefs.IsAlreadyExists(err) {
-		return nil, errors.Wrapf(err, "failed to add snapshot %s to lease", snapshotID)
-	}
 
 	if cm.Snapshotter.Name() == "stargz" && parent != nil {
 		if rerr := parent.withRemoteSnapshotLabelsStargzMode(ctx, sess, func() {
@@ -872,33 +897,23 @@ func (cm *cacheManager) createMergeRef(ctx context.Context, parents parentRefs, 
 	}
 
 	snapshotID := id
-	l, err := cm.LeaseManager.Create(ctx, func(l *leases.Lease) error {
-		l.ID = id
-		l.Labels = map[string]string{
-			"containerd.io/gc.flat": time.Now().UTC().Format(time.RFC3339Nano),
+	if err := cm.createRecordLease(ctx, id, func(ctx context.Context, l leases.Lease) error {
+		if err := cm.LeaseManager.AddResource(ctx, l, leases.Resource{
+			ID:   snapshotID,
+			Type: "snapshots/" + cm.Snapshotter.Name(),
+		}); err != nil {
+			return err
 		}
 		return nil
-	})
-	if err != nil {
-		return nil, errors.Wrap(err, "failed to create lease")
-	}
-	defer func() {
-		if rerr != nil {
-			ctx := context.WithoutCancel(ctx)
-			if err := cm.LeaseManager.Delete(ctx, leases.Lease{
-				ID: l.ID,
-			}); err != nil {
-				bklog.G(ctx).Errorf("failed to remove lease: %+v", err)
-			}
-		}
-	}()
-
-	if err := cm.LeaseManager.AddResource(ctx, leases.Lease{ID: id}, leases.Resource{
-		ID:   snapshotID,
-		Type: "snapshots/" + cm.Snapshotter.Name(),
 	}); err != nil {
 		return nil, err
 	}
+
+	defer func() {
+		if rerr != nil {
+			cm.deleteRecordLease(ctx, id)
+		}
+	}()
 
 	rec.queueSnapshotID(snapshotID)
 	rec.queueCommitted(true)
@@ -1027,33 +1042,23 @@ func (cm *cacheManager) createDiffRef(ctx context.Context, parents parentRefs, d
 
 	snapshotID := id
 
-	l, err := cm.LeaseManager.Create(ctx, func(l *leases.Lease) error {
-		l.ID = id
-		l.Labels = map[string]string{
-			"containerd.io/gc.flat": time.Now().UTC().Format(time.RFC3339Nano),
+	if err := cm.createRecordLease(ctx, id, func(ctx context.Context, l leases.Lease) error {
+		if err := cm.LeaseManager.AddResource(ctx, l, leases.Resource{
+			ID:   snapshotID,
+			Type: "snapshots/" + cm.Snapshotter.Name(),
+		}); err != nil {
+			return err
 		}
 		return nil
-	})
-	if err != nil {
-		return nil, errors.Wrap(err, "failed to create lease")
-	}
-	defer func() {
-		if rerr != nil {
-			ctx := context.WithoutCancel(ctx)
-			if err := cm.LeaseManager.Delete(ctx, leases.Lease{
-				ID: l.ID,
-			}); err != nil {
-				bklog.G(ctx).Errorf("failed to remove lease: %+v", err)
-			}
-		}
-	}()
-
-	if err := cm.LeaseManager.AddResource(ctx, leases.Lease{ID: id}, leases.Resource{
-		ID:   snapshotID,
-		Type: "snapshots/" + cm.Snapshotter.Name(),
 	}); err != nil {
 		return nil, err
 	}
+
+	defer func() {
+		if rerr != nil {
+			cm.deleteRecordLease(ctx, id)
+		}
+	}()
 
 	cm.mu.Lock()
 	defer cm.mu.Unlock()
