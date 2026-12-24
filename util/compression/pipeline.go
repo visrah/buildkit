@@ -1,6 +1,9 @@
 package compression
 
-import "io"
+import (
+	"io"
+	"runtime"
+)
 
 const pipelineBlockSize = 256 * 1024
 
@@ -14,9 +17,12 @@ const pipelineBlockSize = 256 * 1024
 // Errors from the underlying writer may only be reported by a later Write or by
 // Close, so the caller must check the error returned by Close.
 func Pipeline(w io.WriteCloser) io.WriteCloser {
-	if _, ok := w.(*go126GzipWriter); !ok {
+	z, ok := w.(*go126GzipWriter)
+	if !ok {
 		return w
 	}
+	// Entropy coding can overlap with matching too, given a second CPU.
+	z.concurrent = runtime.GOMAXPROCS(0) > 1 && !z.wroteHeader
 	return &pipelineWriter{w: w}
 }
 

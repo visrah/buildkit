@@ -16,6 +16,7 @@ const go126GzipDefaultCompression = go126flate.DefaultCompression
 type go126GzipWriter struct {
 	w           io.Writer
 	level       int
+	concurrent  bool // see go126flate.Writer.EncodeConcurrently
 	wroteHeader bool
 	closed      bool
 	buf         [10]byte
@@ -47,6 +48,9 @@ func (z *go126GzipWriter) writeHeader() error {
 	compressor, err := go126flate.NewWriter(z.w, z.level)
 	if err != nil {
 		return errors.WithStack(err)
+	}
+	if z.concurrent {
+		compressor.EncodeConcurrently()
 	}
 	z.compressor = compressor
 	return nil
