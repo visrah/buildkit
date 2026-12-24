@@ -62,27 +62,35 @@ func (c *cacheManager) ID() string {
 	return c.id
 }
 
+// traceEnabled reports whether the cache manager's trace entries are emitted.
+// Collecting their fields is costly, so it is skipped otherwise.
+func traceEnabled() bool {
+	return bklog.L.Logger.IsLevelEnabled(logrus.TraceLevel)
+}
+
 func (c *cacheManager) Query(deps []CacheKeyWithSelector, input Index, dgst digest.Digest, output Index) (rcks []*CacheKey, rerr error) {
-	depsField := make([]map[string]any, len(deps))
-	for i, dep := range deps {
-		depsField[i] = dep.TraceFields()
-	}
-	lg := bklog.G(context.TODO()).WithFields(logrus.Fields{
-		"cache_manager": c.id,
-		"op":            "query",
-		"deps":          depsField,
-		"input":         input,
-		"digest":        dgst,
-		"output":        output,
-		"stack":         bklog.TraceLevelOnlyStack(),
-	})
-	defer func() {
-		rcksField := make([]map[string]any, len(rcks))
-		for i, rck := range rcks {
-			rcksField[i] = rck.TraceFields()
+	if traceEnabled() {
+		depsField := make([]map[string]any, len(deps))
+		for i, dep := range deps {
+			depsField[i] = dep.TraceFields()
 		}
-		lg.WithError(rerr).WithField("return_cachekeys", rcksField).Trace("cache manager")
-	}()
+		lg := bklog.G(context.TODO()).WithFields(logrus.Fields{
+			"cache_manager": c.id,
+			"op":            "query",
+			"deps":          depsField,
+			"input":         input,
+			"digest":        dgst,
+			"output":        output,
+			"stack":         bklog.TraceLevelOnlyStack(),
+		})
+		defer func() {
+			rcksField := make([]map[string]any, len(rcks))
+			for i, rck := range rcks {
+				rcksField[i] = rck.TraceFields()
+			}
+			lg.WithError(rerr).WithField("return_cachekeys", rcksField).Trace("cache manager")
+		}()
+	}
 
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -141,19 +149,21 @@ func (c *cacheManager) Query(deps []CacheKeyWithSelector, input Index, dgst dige
 }
 
 func (c *cacheManager) Records(ctx context.Context, ck *CacheKey) (rrecs []*CacheRecord, rerr error) {
-	lg := bklog.G(context.TODO()).WithFields(logrus.Fields{
-		"cache_manager": c.id,
-		"op":            "records",
-		"cachekey":      ck.TraceFields(),
-		"stack":         bklog.TraceLevelOnlyStack(),
-	})
-	defer func() {
-		rrercsField := make([]map[string]any, len(rrecs))
-		for i, rrec := range rrecs {
-			rrercsField[i] = rrec.TraceFields()
-		}
-		lg.WithError(rerr).WithField("return_records", rrercsField).Trace("cache manager")
-	}()
+	if traceEnabled() {
+		lg := bklog.G(context.TODO()).WithFields(logrus.Fields{
+			"cache_manager": c.id,
+			"op":            "records",
+			"cachekey":      ck.TraceFields(),
+			"stack":         bklog.TraceLevelOnlyStack(),
+		})
+		defer func() {
+			rrercsField := make([]map[string]any, len(rrecs))
+			for i, rrec := range rrecs {
+				rrercsField[i] = rrec.TraceFields()
+			}
+			lg.WithError(rerr).WithField("return_records", rrercsField).Trace("cache manager")
+		}()
+	}
 
 	outs := make([]*CacheRecord, 0)
 	if err := c.backend.WalkResults(c.getID(ck), func(r CacheResult) error {
@@ -175,19 +185,21 @@ func (c *cacheManager) Records(ctx context.Context, ck *CacheKey) (rrecs []*Cach
 }
 
 func (c *cacheManager) Load(ctx context.Context, rec *CacheRecord) (rres Result, rerr error) {
-	lg := bklog.G(context.TODO()).WithFields(logrus.Fields{
-		"cache_manager": c.id,
-		"op":            "load",
-		"record":        rec.TraceFields(),
-		"stack":         bklog.TraceLevelOnlyStack(),
-	})
-	defer func() {
-		rresID := "<nil>"
-		if rres != nil {
-			rresID = rres.ID()
-		}
-		lg.WithError(rerr).WithField("return_result", rresID).Trace("cache manager")
-	}()
+	if traceEnabled() {
+		lg := bklog.G(context.TODO()).WithFields(logrus.Fields{
+			"cache_manager": c.id,
+			"op":            "load",
+			"record":        rec.TraceFields(),
+			"stack":         bklog.TraceLevelOnlyStack(),
+		})
+		defer func() {
+			rresID := "<nil>"
+			if rres != nil {
+				rresID = rres.ID()
+			}
+			lg.WithError(rerr).WithField("return_result", rresID).Trace("cache manager")
+		}()
+	}
 
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -252,19 +264,21 @@ func (c *cacheManager) filterResults(m map[string]Result, ck *CacheKey, visited 
 }
 
 func (c *cacheManager) LoadWithParents(ctx context.Context, rec *CacheRecord) (rres []LoadedResult, rerr error) {
-	lg := bklog.G(context.TODO()).WithFields(logrus.Fields{
-		"cache_manager": c.id,
-		"op":            "load_with_parents",
-		"record":        rec.TraceFields(),
-		"stack":         bklog.TraceLevelOnlyStack(),
-	})
-	defer func() {
-		rresField := make([]map[string]any, len(rres))
-		for i, rres := range rres {
-			rresField[i] = rres.TraceFields()
-		}
-		lg.WithError(rerr).WithField("return_results", rresField).Trace("cache manager")
-	}()
+	if traceEnabled() {
+		lg := bklog.G(context.TODO()).WithFields(logrus.Fields{
+			"cache_manager": c.id,
+			"op":            "load_with_parents",
+			"record":        rec.TraceFields(),
+			"stack":         bklog.TraceLevelOnlyStack(),
+		})
+		defer func() {
+			rresField := make([]map[string]any, len(rres))
+			for i, rres := range rres {
+				rresField[i] = rres.TraceFields()
+			}
+			lg.WithError(rerr).WithField("return_results", rresField).Trace("cache manager")
+		}()
+	}
 
 	lwp, ok := c.results.(interface {
 		LoadWithParents(context.Context, CacheResult) (map[string]Result, error)
@@ -305,20 +319,22 @@ func (c *cacheManager) LoadWithParents(ctx context.Context, rec *CacheRecord) (r
 }
 
 func (c *cacheManager) Save(k *CacheKey, r Result, createdAt time.Time) (rck *ExportableCacheKey, err error) {
-	lg := bklog.G(context.TODO()).WithFields(logrus.Fields{
-		"cache_manager": c.id,
-		"op":            "save",
-		"result":        r.ID(),
-		"stack":         bklog.TraceLevelOnlyStack(),
-	})
-	defer func() {
-		if err != nil {
-			lg = lg.WithError(err)
-		} else {
-			lg = lg.WithField("return_cachekey", rck.TraceFields())
-		}
-		lg.Trace("cache manager")
-	}()
+	if traceEnabled() {
+		lg := bklog.G(context.TODO()).WithFields(logrus.Fields{
+			"cache_manager": c.id,
+			"op":            "save",
+			"result":        r.ID(),
+			"stack":         bklog.TraceLevelOnlyStack(),
+		})
+		defer func() {
+			if err != nil {
+				lg = lg.WithError(err)
+			} else {
+				lg = lg.WithField("return_cachekey", rck.TraceFields())
+			}
+			lg.Trace("cache manager")
+		}()
+	}
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
