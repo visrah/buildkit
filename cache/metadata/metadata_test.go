@@ -535,6 +535,8 @@ func TestCommitAllFailure(t *testing.T) {
 
 	require.ErrorIs(t, s.CommitAll([]*StorageItem{first, second}), expected)
 	require.Nil(t, first.Get("key"))
+	require.NoError(t, first.Commit())
+	require.NoError(t, second.Commit())
 	stored, ok := s.Get("first")
 	require.False(t, ok)
 	require.Nil(t, stored.Get("key"))

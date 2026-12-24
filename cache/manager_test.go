@@ -4213,7 +4213,13 @@ func TestPruneAfterFailedCommit(t *testing.T) {
 	require.ErrorContains(t, cm.Prune(ctx, nil, client.PruneInfo{All: true}), "broken disk")
 	for _, id := range ids {
 		require.False(t, cm.records[id].isDead())
+		// An unrelated commit must not persist the failed deletion.
+		require.NoError(t, cm.records[id].queueSize(1))
+		require.NoError(t, cm.records[id].commitMetadata())
 		require.False(t, cm.records[id].getDeleted())
+		stored, ok := cm.MetadataStore.Get(id)
+		require.True(t, ok)
+		require.False(t, (&cacheMetadata{stored}).getDeleted())
 	}
 
 	require.NoError(t, cm.Prune(ctx, nil, client.PruneInfo{All: true}))

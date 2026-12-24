@@ -427,13 +427,15 @@ func (s *Store) CommitAll(items []*StorageItem) error {
 	if !queued {
 		return nil
 	}
-	values := make([]map[string]*Value, len(items))
-	for i, si := range items {
-		si.vmu.RLock()
-		values[i] = maps.Clone(si.values)
-		si.vmu.RUnlock()
-	}
+	var values []map[string]*Value
 	err := s.db.Update(func(tx *bolt.Tx) error {
+		// Saved under the write lock, so no other write can be undone below.
+		values = make([]map[string]*Value, len(items))
+		for i, si := range items {
+			si.vmu.RLock()
+			values[i] = maps.Clone(si.values)
+			si.vmu.RUnlock()
+		}
 		for _, si := range items {
 			if len(si.queue) == 0 {
 				continue
@@ -450,9 +452,14 @@ func (s *Store) CommitAll(items []*StorageItem) error {
 	})
 	if err != nil {
 		for i, si := range items {
-			si.vmu.Lock()
-			si.values = values[i]
-			si.vmu.Unlock()
+			// A later commit of an item must not apply what was meant to
+			// happen together with the others.
+			si.queue = nil
+			if values != nil {
+				si.vmu.Lock()
+				si.values = values[i]
+				si.vmu.Unlock()
+			}
 		}
 	}
 	return errors.WithStack(err)
