@@ -65,6 +65,8 @@ func (sr *immutableRef) tryComputeOverlayBlob(ctx context.Context, lower, upper 
 		if err != nil {
 			return emptyDesc, false, errors.Wrap(err, "failed to get compressed stream")
 		}
+		// Compress alongside reading the diff. The Close error is checked below.
+		compressed = compression.Pipeline(compressed)
 		// Close ensure compressorFunc does some finalization works.
 		defer compressed.Close()
 		if err := overlay.WriteUpperdir(ctx, io.MultiWriter(compressed, dgstr.Hash()), upperdir, lower); err != nil {
