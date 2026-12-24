@@ -16,12 +16,10 @@ const go126GzipDefaultCompression = go126flate.DefaultCompression
 type go126GzipWriter struct {
 	w           io.Writer
 	level       int
-	concurrent  bool // see go126flate.Writer.EncodeConcurrently
 	wroteHeader bool
 	closed      bool
 	buf         [10]byte
 	compressor  *go126flate.Writer
-	matches     *go126flate.Matches // for the writes that follow, may be nil
 	digest      uint32
 	size        uint32
 	err         error
@@ -50,20 +48,8 @@ func (z *go126GzipWriter) writeHeader() error {
 	if err != nil {
 		return errors.WithStack(err)
 	}
-	if z.concurrent {
-		compressor.EncodeConcurrently()
-	}
-	compressor.UseMatches(z.matches)
 	z.compressor = compressor
 	return nil
-}
-
-// useMatches is go126flate.Writer.UseMatches.
-func (z *go126GzipWriter) useMatches(m *go126flate.Matches) {
-	z.matches = m
-	if z.compressor != nil {
-		z.compressor.UseMatches(m)
-	}
 }
 
 func (z *go126GzipWriter) Write(p []byte) (int, error) {

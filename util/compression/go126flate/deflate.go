@@ -4,9 +4,8 @@
 
 // Code generated from Go 1.26.5 commit c19862e5f8415b4f24b189d065ed739517c548ba; DO NOT EDIT.
 // Local changes, none of which affect the output: matchLen compares eight bytes
-// at a time, the Huffman sorts use slices.SortFunc, findMatch keeps values in
-// locals, EncodeConcurrently can entropy code on a second goroutine and matches
-// can be found ahead on other goroutines (ahead.go).
+// at a time, the Huffman sorts use slices.SortFunc and findMatch keeps values in
+// locals.
 
 package go126flate
 
@@ -129,19 +128,6 @@ type compressor struct {
 
 	// hashMatch must be able to contain hashes for the maximum match length.
 	hashMatch [maxMatchLength - 1]uint32
-
-	// With concurrent set, at most one block is entropy coded and written in
-	// the background. It owns w until encoding has been received from.
-	concurrent  bool
-	encoding    chan error
-	spareTokens []token
-	blockInput  []byte
-
-	// Matches found ahead, see ahead.go.
-	shifted   int64 // offset in the input of window[0]
-	ahead     *Matches
-	recording bool // fill in ahead instead of producing output
-	flushed   bool
 }
 
 func (d *compressor) fillDeflate(b []byte) int {
@@ -155,7 +141,6 @@ func (d *compressor) fillDeflate(b []byte) int {
 		} else {
 			d.blockStart = math.MaxInt32
 		}
-		d.shifted += windowSize
 		d.hashOffset += windowSize
 		if d.hashOffset > maxHashOffset {
 			delta := d.hashOffset - 1
@@ -192,57 +177,10 @@ func (d *compressor) writeBlock(tokens []token, index int) error {
 			window = d.window[d.blockStart:index]
 		}
 		d.blockStart = index
-		if d.recording {
-			return nil
-		}
-		if d.concurrent {
-			return d.writeBlockConcurrently(tokens, window)
-		}
 		d.w.writeBlock(tokens, false, window)
 		return d.w.err
 	}
 	return nil
-}
-
-// writeBlockConcurrently waits for the previous block and starts encoding
-// tokens, which must be d.tokens, on another goroutine. Errors are reported by
-// the next call that waits.
-func (d *compressor) writeBlockConcurrently(tokens []token, window []byte) error {
-	if err := d.waitBlock(); err != nil {
-		return err
-	}
-	// The window moves on while the block is encoded. A nil input means that
-	// the block cannot be stored uncompressed, so keep nil and empty apart.
-	var input []byte
-	if window != nil {
-		if d.blockInput == nil {
-			d.blockInput = make([]byte, 0, 2*windowSize)
-		}
-		d.blockInput = append(d.blockInput[:0], window...)
-		input = d.blockInput
-	}
-	if d.spareTokens == nil {
-		d.spareTokens = make([]token, 0, maxFlateBlockTokens+1)
-	}
-	d.tokens, d.spareTokens = d.spareTokens[:0], tokens
-	done := make(chan error, 1)
-	d.encoding = done
-	w := d.w
-	go func() {
-		w.writeBlock(tokens, false, input)
-		done <- w.err
-	}()
-	return nil
-}
-
-// waitBlock waits until no block is being encoded in the background.
-func (d *compressor) waitBlock() error {
-	if d.encoding == nil {
-		return nil
-	}
-	err := <-d.encoding
-	d.encoding = nil
-	return err
 }
 
 // fillWindow will fill the current window with the supplied
@@ -517,7 +455,7 @@ Loop:
 		if d.chainHead-d.hashOffset >= minIndex &&
 			(d.fastSkipHashing != skipNever && lookahead > minMatchLength-1 ||
 				d.fastSkipHashing == skipNever && lookahead > prevLength && prevLength < d.lazy) {
-			if newLength, newOffset, ok := d.match(lookahead); ok {
+			if newLength, newOffset, ok := d.findMatch(d.index, d.chainHead-d.hashOffset, minMatchLength-1, lookahead); ok {
 				d.length = newLength
 				d.offset = newOffset
 			}
@@ -638,14 +576,8 @@ func (d *compressor) syncFlush() error {
 	if d.err != nil {
 		return d.err
 	}
-	// Flushing leaves positions out of the hash chains, so matches found
-	// ahead no longer apply.
-	d.flushed, d.ahead = true, nil
 	d.sync = true
 	d.step(d)
-	if d.err == nil {
-		d.err = d.waitBlock()
-	}
 	if d.err == nil {
 		d.w.writeStoredHeader(0, false)
 		d.w.flush()
@@ -689,9 +621,7 @@ func (d *compressor) init(w io.Writer, level int) (err error) {
 }
 
 func (d *compressor) reset(w io.Writer) {
-	_ = d.waitBlock() // errors belong to the stream being discarded
 	d.w.reset(w)
-	d.shifted, d.ahead, d.flushed = 0, nil, false
 	d.sync = false
 	d.err = nil
 	switch d.compressionLevel.level {
@@ -724,9 +654,6 @@ func (d *compressor) close() error {
 	}
 	d.sync = true
 	d.step(d)
-	if d.err == nil {
-		d.err = d.waitBlock()
-	}
 	if d.err != nil {
 		return d.err
 	}
@@ -793,16 +720,6 @@ var errWriterClosed = errors.New("flate: closed writer")
 type Writer struct {
 	d    compressor
 	dict []byte
-}
-
-// EncodeConcurrently makes levels 2 to 9 entropy code and write blocks on a
-// second goroutine while matching continues. The output is the same. The
-// underlying writer is called from that goroutine, never concurrently, and its
-// errors may only be returned by a later Write, Flush or Close. It must be
-// called before the first Write, and the Writer must be closed or reset for the
-// last write to have happened.
-func (w *Writer) EncodeConcurrently() {
-	w.d.concurrent = true
 }
 
 // Write writes data to w, which will eventually write the

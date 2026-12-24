@@ -106,31 +106,3 @@ func TestPipelineLeavesOtherWritersAlone(t *testing.T) {
 type nopCloser struct{ io.Writer }
 
 func (nopCloser) Close() error { return nil }
-
-// Many blocks with repeats at all distances, so that matches found ahead are
-// used across blocks and window shifts.
-func TestPipelineMatchesDirectWritesLong(t *testing.T) {
-	r := rand.New(rand.NewPCG(9, 10)) //nolint:gosec // reproducible test input
-	for _, level := range []int{4, 6, 9} {
-		data := pipelineTestData(1000)
-		for len(data) < 12*pipelineBlockSize {
-			if r.IntN(3) == 0 {
-				data = append(data, pipelineTestData(1+r.IntN(2000))...)
-				continue
-			}
-			start := max(0, len(data)-1-r.IntN(40000))
-			data = append(data, data[start:min(len(data), start+1+r.IntN(5000))]...)
-			data = append(data, byte(r.Uint32()))
-		}
-		var writes [][]byte
-		for rest := data; len(rest) > 0; {
-			n := min(len(rest), r.IntN(70000))
-			if r.IntN(50) == 0 {
-				n = min(len(rest), 2*pipelineBlockSize)
-			}
-			writes = append(writes, rest[:n])
-			rest = rest[n:]
-		}
-		require.True(t, bytes.Equal(gzipWrites(t, level, false, writes), gzipWrites(t, level, true, writes)), "level %d", level)
-	}
-}
