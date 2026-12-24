@@ -32,6 +32,7 @@ import (
 	"github.com/moby/buildkit/cmd/buildkitd/config"
 	"github.com/moby/buildkit/executor/oci"
 	"github.com/moby/buildkit/session"
+	"github.com/moby/buildkit/util/applyahead"
 	"github.com/moby/buildkit/util/bklog"
 	"github.com/moby/buildkit/util/disk"
 	"github.com/moby/buildkit/util/network/cniprovider"
@@ -276,6 +277,9 @@ func ociWorkerInitializer(c *cli.Command, common workerInitializerOpt) ([]worker
 	if (cfg.Enabled == nil && !validOCIBinary()) || (cfg.Enabled != nil && !*cfg.Enabled) {
 		return nil, nil
 	}
+
+	// Layers of this worker are applied by this process.
+	applyahead.Register()
 
 	// TODO: this should never change the existing state dir
 	idmapping, err := parseIdentityMapping(cfg.UserRemapUnsupported)
