@@ -4183,3 +4183,41 @@ func TestGetRemotesWithoutCreatingBlobs(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, created[0].Descriptors, existing[0].Descriptors)
 }
+
+func TestPruneAfterFailedCommit(t *testing.T) {
+	t.Parallel()
+	ctx := namespaces.WithNamespace(t.Context(), "buildkit-test")
+
+	co, cleanup, err := newCacheManager(ctx, t, cmOpt{})
+	require.NoError(t, err)
+	t.Cleanup(cleanup)
+	cm := co.manager.(*cacheManager)
+
+	var ids []string
+	for range 3 {
+		active, err := cm.New(ctx, nil, nil, CachePolicyRetain)
+		require.NoError(t, err)
+		ids = append(ids, active.ID())
+		require.NoError(t, active.Release(ctx))
+	}
+
+	failed := false
+	cm.records[ids[1]].si.Queue(func(*bolt.Bucket) error {
+		if failed {
+			return nil
+		}
+		failed = true
+		return errors.New("broken disk")
+	})
+
+	require.ErrorContains(t, cm.Prune(ctx, nil, client.PruneInfo{All: true}), "broken disk")
+	for _, id := range ids {
+		require.False(t, cm.records[id].isDead())
+		require.False(t, cm.records[id].getDeleted())
+	}
+
+	require.NoError(t, cm.Prune(ctx, nil, client.PruneInfo{All: true}))
+	du, err := cm.DiskUsage(ctx, client.DiskUsageInfo{})
+	require.NoError(t, err)
+	require.Empty(t, du)
+}

@@ -513,3 +513,29 @@ func TestClearAll(t *testing.T) {
 		require.Len(t, found, expected)
 	}
 }
+
+func TestCommitAllFailure(t *testing.T) {
+	t.Parallel()
+
+	s, err := NewStore(filepath.Join(t.TempDir(), "storage.db"))
+	require.NoError(t, err)
+	defer s.Close()
+
+	first, _ := s.Get("first")
+	v, err := NewValue("value")
+	require.NoError(t, err)
+	first.Queue(func(b *bolt.Bucket) error {
+		return first.SetValue(b, "key", v)
+	})
+	second, _ := s.Get("second")
+	expected := errors.New("broken")
+	second.Queue(func(*bolt.Bucket) error {
+		return expected
+	})
+
+	require.ErrorIs(t, s.CommitAll([]*StorageItem{first, second}), expected)
+	require.Nil(t, first.Get("key"))
+	stored, ok := s.Get("first")
+	require.False(t, ok)
+	require.Nil(t, stored.Get("key"))
+}

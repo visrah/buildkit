@@ -1290,7 +1290,6 @@ func (cm *cacheManager) pruneOnce(ctx context.Context, ch chan client.UsageInfo,
 	// batch is marked in one transaction to sync to disk only once.
 	marked := make([]*metadata.StorageItem, 0, batchSize)
 	for _, cr := range toDelete[:batchSize] {
-		cr.dead = true
 		if err := cr.queueDeleted(); err != nil {
 			releaseLocks()
 			return 0, 0, err
@@ -1300,6 +1299,10 @@ func (cm *cacheManager) pruneOnce(ctx context.Context, ch chan client.UsageInfo,
 	if err := cm.MetadataStore.CommitAll(marked); err != nil {
 		releaseLocks()
 		return 0, 0, err
+	}
+	// Only now, so that a failed commit leaves the records usable.
+	for _, cr := range toDelete[:batchSize] {
+		cr.dead = true
 	}
 
 	for _, cr := range toDelete {

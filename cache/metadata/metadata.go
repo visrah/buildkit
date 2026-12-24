@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -426,7 +427,13 @@ func (s *Store) CommitAll(items []*StorageItem) error {
 	if !queued {
 		return nil
 	}
-	return errors.WithStack(s.db.Update(func(tx *bolt.Tx) error {
+	values := make([]map[string]*Value, len(items))
+	for i, si := range items {
+		si.vmu.RLock()
+		values[i] = maps.Clone(si.values)
+		si.vmu.RUnlock()
+	}
+	err := s.db.Update(func(tx *bolt.Tx) error {
 		for _, si := range items {
 			if len(si.queue) == 0 {
 				continue
@@ -440,7 +447,15 @@ func (s *Store) CommitAll(items []*StorageItem) error {
 			}
 		}
 		return nil
-	}))
+	})
+	if err != nil {
+		for i, si := range items {
+			si.vmu.Lock()
+			si.values = values[i]
+			si.vmu.Unlock()
+		}
+	}
+	return errors.WithStack(err)
 }
 
 // runQueue applies the queued changes to b. The caller holds qmu.
