@@ -4221,3 +4221,59 @@ func TestPruneAfterFailedCommit(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, du)
 }
+
+// Creating a record takes one metadata transaction, whatever options it gets.
+func TestNewRecordsCommitOnce(t *testing.T) {
+	t.Parallel()
+	ctx := namespaces.WithNamespace(t.Context(), "buildkit-test")
+
+	co, cleanup, err := newCacheManager(ctx, t, cmOpt{})
+	require.NoError(t, err)
+	t.Cleanup(cleanup)
+	cm := co.manager.(*cacheManager)
+
+	lastTx := func() (id int) {
+		require.NoError(t, cm.MetadataStore.DB().View(func(tx *bolt.Tx) error {
+			id = tx.ID()
+			return nil
+		}))
+		return id
+	}
+
+	before := lastTx()
+	active, err := cm.New(ctx, nil, nil, CachePolicyRetain, WithDescription("retained"))
+	require.NoError(t, err)
+	require.Equal(t, 1, lastTx()-before)
+	require.True(t, active.HasCachePolicyRetain())
+	require.NoError(t, active.Release(ctx))
+
+	blob, desc, err := mapToBlob(map[string]string{"foo": "bar"}, true)
+	require.NoError(t, err)
+	desc.URLs = []string{"https://example.com/blob"}
+	require.NoError(t, content.WriteBlob(ctx, co.cs, "ref", bytes.NewReader(blob), desc))
+
+	before = lastTx()
+	ref, err := cm.GetByBlob(ctx, desc, nil, WithImageRef("example.com/a:1"), CachePolicyRetain)
+	require.NoError(t, err)
+	require.Equal(t, 1, lastTx()-before)
+
+	rec := ref.(*immutableRef)
+	require.Equal(t, []string{"example.com/a:1"}, rec.getImageRefs())
+	require.Equal(t, desc.URLs, rec.getURLs())
+	require.True(t, rec.HasCachePolicyRetain())
+
+	// Reusing a record only writes when there is a new image ref.
+	for _, tc := range []struct {
+		imageRef string
+		writes   int
+	}{{"example.com/a:1", 0}, {"example.com/b:1", 1}} {
+		before = lastTx()
+		reused, err := cm.GetByBlob(ctx, desc, nil, WithImageRef(tc.imageRef), NoUpdateLastUsed)
+		require.NoError(t, err)
+		require.Equal(t, ref.ID(), reused.ID())
+		require.Equal(t, tc.writes, lastTx()-before, tc.imageRef)
+		require.NoError(t, reused.Release(ctx))
+	}
+	require.ElementsMatch(t, []string{"example.com/a:1", "example.com/b:1"}, rec.getImageRefs())
+	require.NoError(t, ref.Release(ctx))
+}

@@ -354,7 +354,7 @@ func (cm *cacheManager) GetByBlob(ctx context.Context, desc ocispecs.Descriptor,
 		return nil, err
 	}
 
-	if err := setImageRefMetadata(rec.cacheMetadata, opts...); err != nil {
+	if err := queueImageRefMetadata(rec.cacheMetadata, opts...); err != nil {
 		return nil, errors.Wrapf(err, "failed to append image ref metadata to ref %s", rec.ID())
 	}
 
@@ -367,7 +367,7 @@ func (cm *cacheManager) GetByBlob(ctx context.Context, desc ocispecs.Descriptor,
 	rec.queueBlobOnly(true)
 	rec.queueMediaType(desc.MediaType)
 	rec.queueBlobSize(desc.Size)
-	rec.appendURLs(desc.URLs)
+	rec.queueURLs(desc.URLs)
 	rec.queueCommitted(true)
 
 	if err := rec.commitMetadata(); err != nil {
@@ -1070,7 +1070,7 @@ func (cm *cacheManager) createDiffRef(ctx context.Context, parents parentRefs, d
 		refs:          make(map[ref]struct{}),
 	}
 
-	if err := initializeMetadata(rec.cacheMetadata, rec.parentRefs, opts...); err != nil {
+	if err := queueInitialMetadata(rec.cacheMetadata, rec.parentRefs, opts...); err != nil {
 		return nil, err
 	}
 
@@ -1620,11 +1620,11 @@ type noUpdateLastUsed struct{}
 var NoUpdateLastUsed noUpdateLastUsed
 
 func CachePolicyRetain(m *cacheMetadata) error {
-	return m.SetCachePolicyRetain()
+	return m.queueCachePolicy(cachePolicyRetain)
 }
 
 func CachePolicyDefault(m *cacheMetadata) error {
-	return m.SetCachePolicyDefault()
+	return m.queueCachePolicy(cachePolicyDefault)
 }
 
 func WithDescription(descr string) RefOption {
@@ -1654,11 +1654,19 @@ type imageRefOption func(m *cacheMetadata) error
 // WithImageRef appends the given imageRef to the cache ref's metadata
 func WithImageRef(imageRef string) RefOption {
 	return imageRefOption(func(m *cacheMetadata) error {
-		return m.appendImageRef(imageRef)
+		return m.queueImageRef(imageRef)
 	})
 }
 
+// setImageRefMetadata applies the image ref options and commits the record.
 func setImageRefMetadata(m *cacheMetadata, opts ...RefOption) error {
+	if err := queueImageRefMetadata(m, opts...); err != nil {
+		return err
+	}
+	return m.commitMetadata()
+}
+
+func queueImageRefMetadata(m *cacheMetadata, opts ...RefOption) error {
 	for _, opt := range opts {
 		if fn, ok := opt.(imageRefOption); ok {
 			if err := fn(m); err != nil {
@@ -1666,7 +1674,7 @@ func setImageRefMetadata(m *cacheMetadata, opts ...RefOption) error {
 			}
 		}
 	}
-	return m.commitMetadata()
+	return nil
 }
 
 func withSnapshotID(id string) RefOption {

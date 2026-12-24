@@ -298,6 +298,13 @@ func (md *cacheMetadata) queueBlob(str digest.Digest) error {
 	return md.queueValue(keyBlob, str, "")
 }
 
+func (md *cacheMetadata) queueURLs(urls []string) error {
+	if len(urls) == 0 {
+		return nil
+	}
+	return md.queueAppendStringSlice(keyURLs, urls...)
+}
+
 func (md *cacheMetadata) appendURLs(urls []string) error {
 	if len(urls) == 0 {
 		return nil
@@ -372,8 +379,9 @@ func (md *cacheMetadata) getSize() int64 {
 	return sizeUnknown
 }
 
-func (md *cacheMetadata) appendImageRef(s string) error {
-	return md.appendStringSlice(keyImageRefs, s)
+// queueImageRef adds s to the record's image refs on the next commit.
+func (md *cacheMetadata) queueImageRef(s string) error {
+	return md.queueAppendStringSlice(keyImageRefs, s)
 }
 
 func (md *cacheMetadata) getImageRefs() []string {
@@ -389,6 +397,10 @@ func (md *cacheMetadata) getBlobSize() int64 {
 		return size
 	}
 	return sizeUnknown
+}
+
+func (md *cacheMetadata) queueCachePolicy(p cachePolicy) error {
+	return md.queueValue(keyCachePolicy, p, "")
 }
 
 func (md *cacheMetadata) setCachePolicy(p cachePolicy) error {
@@ -558,35 +570,62 @@ func (md *cacheMetadata) getInt64(key string) (int64, bool) {
 
 func (md *cacheMetadata) appendStringSlice(key string, values ...string) error {
 	return md.si.GetAndSetValue(key, func(v *metadata.Value) (*metadata.Value, error) {
-		var slice []string
-		if v != nil {
-			if err := v.Unmarshal(&slice); err != nil {
-				return nil, err
-			}
-		}
+		return appendToSlice(v, values)
+	})
+}
 
-		idx := make(map[string]struct{}, len(values))
-		for _, v := range values {
-			idx[v] = struct{}{}
+// queueAppendStringSlice is appendStringSlice for a caller that commits the
+// record. Nothing is queued if all values are present already.
+func (md *cacheMetadata) queueAppendStringSlice(key string, values ...string) error {
+	if _, err := appendToSlice(md.si.Get(key), values); errors.Is(err, metadata.ErrSkipSetValue) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	md.si.Queue(func(b *bolt.Bucket) error {
+		// Read again: the value may have changed since this was queued.
+		v, err := appendToSlice(md.si.Get(key), values)
+		if errors.Is(err, metadata.ErrSkipSetValue) {
+			return nil
+		} else if err != nil {
+			return err
 		}
+		return md.si.SetValue(b, key, v)
+	})
+	return nil
+}
 
-		for _, existing := range slice {
-			delete(idx, existing)
-		}
-
-		if len(idx) == 0 {
-			return nil, metadata.ErrSkipSetValue
-		}
-
-		for value := range idx {
-			slice = append(slice, value)
-		}
-		v, err := metadata.NewValue(slice)
-		if err != nil {
+// appendToSlice returns v with the missing values added, or
+// metadata.ErrSkipSetValue if there are none.
+func appendToSlice(v *metadata.Value, values []string) (*metadata.Value, error) {
+	var slice []string
+	if v != nil {
+		if err := v.Unmarshal(&slice); err != nil {
 			return nil, err
 		}
-		return v, nil
-	})
+	}
+
+	idx := make(map[string]struct{}, len(values))
+	for _, v := range values {
+		idx[v] = struct{}{}
+	}
+
+	for _, existing := range slice {
+		delete(idx, existing)
+	}
+
+	if len(idx) == 0 {
+		return nil, metadata.ErrSkipSetValue
+	}
+
+	for value := range idx {
+		slice = append(slice, value)
+	}
+	v, err := metadata.NewValue(slice)
+	if err != nil {
+		return nil, err
+	}
+	return v, nil
 }
 
 func (md *cacheMetadata) getStringSlice(key string) []string {
