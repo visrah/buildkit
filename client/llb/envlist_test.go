@@ -9,7 +9,7 @@ import (
 )
 
 func TestEnvList(t *testing.T) {
-	r := rand.New(rand.NewPCG(1, 2))
+	r := rand.New(rand.NewPCG(1, 2)) //nolint:gosec // reproducible test input
 	names := []string{"A", "B", "C", "D", ""}
 
 	for range 500 {

@@ -11,7 +11,7 @@ import (
 )
 
 func pipelineTestData(n int) []byte {
-	r := rand.New(rand.NewPCG(1, 2))
+	r := rand.New(rand.NewPCG(1, 2)) //nolint:gosec // reproducible test input
 	b := make([]byte, n)
 	for i := range b {
 		b[i] = byte('a' + r.IntN(6))
@@ -20,7 +20,7 @@ func pipelineTestData(n int) []byte {
 }
 
 func TestPipelineMatchesDirectWrites(t *testing.T) {
-	r := rand.New(rand.NewPCG(3, 4))
+	r := rand.New(rand.NewPCG(3, 4)) //nolint:gosec // reproducible test input
 	for _, level := range []int{-2, -1, 0, 1, 6, 9} {
 		for _, size := range []int{0, 1, pipelineBlockSize - 1, pipelineBlockSize, 3*pipelineBlockSize + 17} {
 			data := pipelineTestData(size)
