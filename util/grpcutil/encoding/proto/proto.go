@@ -28,6 +28,19 @@ func init() {
 
 type codec struct{}
 
+// bufferPool is gRPC's default tiering with an extra 64KiB tier. File transfers
+// send 32KiB chunks, which are slightly over 32KiB once framed. Without this
+// tier every such message takes, and zeroes, a 1MiB buffer.
+var bufferPool = newBufferPool()
+
+func newBufferPool() mem.BufferPool {
+	pool, err := mem.NewBinaryTieredBufferPool(8, 12, 14, 15, 16, 20)
+	if err != nil {
+		panic(err)
+	}
+	return pool
+}
+
 func (codec) Marshal(m any) (data mem.BufferSlice, err error) {
 	switch m := m.(type) {
 	case vtprotoMessage:
@@ -75,7 +88,7 @@ func marshalVT(data mem.BufferSlice, m vtprotoMessage) (mem.BufferSlice, error) 
 		}
 		data = append(data, mem.SliceBuffer(buf))
 	} else {
-		pool := mem.DefaultBufferPool()
+		pool := bufferPool
 		buf := pool.Get(size)
 		if _, err := m.MarshalToSizedBufferVT((*buf)[:size]); err != nil {
 			pool.Put(buf)
@@ -87,7 +100,7 @@ func marshalVT(data mem.BufferSlice, m vtprotoMessage) (mem.BufferSlice, error) 
 }
 
 func unmarshalVT(data mem.BufferSlice, m vtprotoMessage) error {
-	buf := data.MaterializeToBuffer(mem.DefaultBufferPool())
+	buf := data.MaterializeToBuffer(bufferPool)
 	defer buf.Free()
 
 	return m.UnmarshalVT(buf.ReadOnlyData())
@@ -102,7 +115,7 @@ func marshal(data mem.BufferSlice, m proto.Message) (mem.BufferSlice, error) {
 		}
 		data = append(data, mem.SliceBuffer(buf))
 	} else {
-		pool := mem.DefaultBufferPool()
+		pool := bufferPool
 		buf := pool.Get(size)
 		if _, err := (proto.MarshalOptions{}).MarshalAppend((*buf)[:0], m); err != nil {
 			pool.Put(buf)
@@ -114,7 +127,7 @@ func marshal(data mem.BufferSlice, m proto.Message) (mem.BufferSlice, error) {
 }
 
 func unmarshal(data mem.BufferSlice, m proto.Message) error {
-	buf := data.MaterializeToBuffer(mem.DefaultBufferPool())
+	buf := data.MaterializeToBuffer(bufferPool)
 	defer buf.Free()
 
 	// We use merge true here for consistency with the vtproto implementation,

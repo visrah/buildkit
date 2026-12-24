@@ -3,14 +3,17 @@
 // license that can be found in the LICENSE file.
 
 // Code generated from Go 1.26.5 commit c19862e5f8415b4f24b189d065ed739517c548ba; DO NOT EDIT.
+// Local change: matchLen compares eight bytes at a time. Output is unchanged.
 
 package go126flate
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"math"
+	"math/bits"
 )
 
 const (
@@ -322,9 +325,19 @@ func bulkHash4(b []byte, dst []uint32) {
 func matchLen(a, b []byte, max int) int {
 	a = a[:max]
 	b = b[:len(a)]
+	// Compare a word at a time. The result is the same as comparing byte by
+	// byte: the lowest set bit of the difference marks the first mismatch.
+	n := 0
+	for len(a) >= 8 && len(b) >= 8 {
+		if diff := binary.LittleEndian.Uint64(a) ^ binary.LittleEndian.Uint64(b); diff != 0 {
+			return n + bits.TrailingZeros64(diff)>>3
+		}
+		a, b, n = a[8:], b[8:], n+8
+	}
+	b = b[:len(a)]
 	for i, av := range a {
 		if b[i] != av {
-			return i
+			return n + i
 		}
 	}
 	return max
