@@ -7,6 +7,7 @@ import (
 	"path"
 	"slices"
 	"sync"
+	"sync/atomic"
 
 	"github.com/containerd/platforms"
 	"github.com/google/shlex"
@@ -402,6 +403,7 @@ type EnvList struct {
 	value  string
 	del    bool
 	once   sync.Once
+	ready  atomic.Bool // values and keys have been built
 	l      int
 	values map[string]string
 	keys   []string
@@ -434,32 +436,48 @@ func (e *EnvList) Delete(k string) EnvList {
 
 func (e *EnvList) makeValues() {
 	m := make(map[string]string, e.l)
-	seen := make(map[string]struct{}, e.l)
 	keys := make([]string, 0, e.l)
-	e.keys = e.addValue(keys, m, seen)
+	var deleted map[string]struct{}
+	// Walk from the newest entry: the first one seen for a key decides.
+	for n := e; n.parent != nil; n = n.parent {
+		if _, ok := m[n.key]; ok {
+			continue
+		}
+		if _, ok := deleted[n.key]; ok {
+			continue
+		}
+		if n.del {
+			if deleted == nil {
+				deleted = map[string]struct{}{}
+			}
+			deleted[n.key] = struct{}{}
+			continue
+		}
+		m[n.key] = n.value
+		keys = append(keys, n.key)
+	}
+	slices.Reverse(keys)
+	e.keys = keys
 	e.values = m
-	slices.Reverse(e.keys)
-}
-
-func (e *EnvList) addValue(keys []string, vals map[string]string, seen map[string]struct{}) []string {
-	if e.parent == nil {
-		return keys
-	}
-	if _, ok := seen[e.key]; !e.del && !ok {
-		vals[e.key] = e.value
-		keys = append(keys, e.key)
-	}
-	seen[e.key] = struct{}{}
-	if e.parent != nil {
-		keys = e.parent.addValue(keys, vals, seen)
-	}
-	return keys
+	e.ready.Store(true)
 }
 
 func (e *EnvList) Get(k string) (string, bool) {
-	e.once.Do(e.makeValues)
-	v, ok := e.values[k]
-	return v, ok
+	if e.ready.Load() {
+		v, ok := e.values[k]
+		return v, ok
+	}
+	// Scanning the list is cheaper than building a map for a list that is
+	// often only queried once.
+	for n := e; n.parent != nil; n = n.parent {
+		if n.key == k {
+			if n.del {
+				return "", false
+			}
+			return n.value, true
+		}
+	}
+	return "", false
 }
 
 func (e *EnvList) Keys() []string {
@@ -471,8 +489,7 @@ func (e *EnvList) ToArray() []string {
 	keys := e.Keys()
 	out := make([]string, 0, len(keys))
 	for _, k := range keys {
-		v, _ := e.Get(k)
-		out = append(out, k+"="+v)
+		out = append(out, k+"="+e.values[k])
 	}
 	return out
 }

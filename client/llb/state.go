@@ -101,22 +101,25 @@ func (s State) Value(ctx context.Context, k any, co ...ConstraintsOpt) (any, err
 }
 
 func (s State) getValue(k any) func(context.Context, *Constraints) (any, error) {
-	if s.key == k {
-		return s.value
-	}
-	if s.async != nil {
-		return func(ctx context.Context, c *Constraints) (any, error) {
-			target, err := s.async.Do(ctx, c)
-			if err != nil {
-				return nil, err
+	// Follow the history through pointers: recursing on the value receiver would
+	// copy the State for every step.
+	for cur := &s; ; cur = cur.prev {
+		if cur.key == k {
+			return cur.value
+		}
+		if async := cur.async; async != nil {
+			return func(ctx context.Context, c *Constraints) (any, error) {
+				target, err := async.Do(ctx, c)
+				if err != nil {
+					return nil, err
+				}
+				return target.getValue(k)(ctx, c)
 			}
-			return target.getValue(k)(ctx, c)
+		}
+		if cur.prev == nil {
+			return nilValue
 		}
 	}
-	if s.prev == nil {
-		return nilValue
-	}
-	return s.prev.getValue(k)
 }
 
 func (s State) Async(f func(context.Context, State, *Constraints) (State, error)) State {

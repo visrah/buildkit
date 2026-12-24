@@ -105,21 +105,21 @@ type CapSet struct {
 
 // Supports returns an error if capability is not supported
 func (s *CapSet) Supports(id CapID) error {
-	err := &CapError{ID: id}
+	// Supports is called for every op, so only build the error when it fails.
 	c, ok := s.list.m[id]
 	if !ok {
-		return errors.WithStack(err)
+		return errors.WithStack(&CapError{ID: id})
 	}
-	err.Definition = &c
 	state, ok := s.set[string(id)]
-	if !ok {
-		return errors.WithStack(err)
+	if ok && state.Enabled {
+		return nil
 	}
-	err.State = state
-	if !state.Enabled {
-		return errors.WithStack(err)
+	def := c
+	err := &CapError{ID: id, Definition: &def}
+	if ok {
+		err.State = state
 	}
-	return nil
+	return errors.WithStack(err)
 }
 
 // Contains checks if cap set contains cap. Note that unlike Supports() this
