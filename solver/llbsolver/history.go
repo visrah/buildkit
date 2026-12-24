@@ -1,6 +1,7 @@
 package llbsolver
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -332,12 +333,17 @@ func (s *Solver) recordBuildHistory(ctx context.Context, id string, req frontend
 				if err != nil {
 					return err
 				}
-				enc := json.NewEncoder(w)
+				// Each span is encoded with a separate write, so buffer them.
+				bw := bufio.NewWriterSize(w, 64*1024)
+				enc := json.NewEncoder(bw)
 				enc.SetIndent("", "  ")
 				for _, sp := range spans {
 					if err := enc.Encode(sp); err != nil {
 						return err
 					}
+				}
+				if err := bw.Flush(); err != nil {
+					return err
 				}
 
 				desc, release, err := w.Commit(context.TODO())
