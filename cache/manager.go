@@ -1329,6 +1329,14 @@ func (cm *cacheManager) pruneOnce(ctx context.Context, ch chan client.UsageInfo,
 		}
 	}
 
+	// Metadata of the removed records is cleared together, to sync only once.
+	// They are all marked deleted already.
+	cleared := make([]string, 0, len(toDelete))
+	clearLater := func(id string) error {
+		cleared = append(cleared, id)
+		return nil
+	}
+
 	cm.mu.Lock()
 	for _, cr := range toDelete {
 		cr.mu.Lock()
@@ -1375,7 +1383,7 @@ func (cm *cacheManager) pruneOnce(ctx context.Context, ch chan client.UsageInfo,
 			}
 		}
 
-		if err1 := cr.remove(ctx, true); err1 != nil && err == nil {
+		if err1 := cr.removeWith(ctx, true, clearLater); err1 != nil && err == nil {
 			err = err1
 		} else if err1 == nil {
 			releasedCount++
@@ -1385,6 +1393,9 @@ func (cm *cacheManager) pruneOnce(ctx context.Context, ch chan client.UsageInfo,
 			ch <- c
 		}
 		cr.mu.Unlock()
+	}
+	if err1 := cm.MetadataStore.ClearAll(cleared); err1 != nil && err == nil {
+		err = errors.Wrap(err1, "failed to delete metadata of pruned records")
 	}
 	cm.mu.Unlock()
 

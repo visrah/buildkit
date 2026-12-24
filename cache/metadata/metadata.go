@@ -159,35 +159,53 @@ func (s *Store) View(id string, fn func(b *bolt.Bucket) error) error {
 }
 
 func (s *Store) Clear(id string) error {
+	return s.ClearAll([]string{id})
+}
+
+// ClearAll removes the records of all ids in a single transaction, so that they
+// are synced to disk once.
+func (s *Store) ClearAll(ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
 	return errors.WithStack(s.db.Update(func(tx *bolt.Tx) error {
-		external := tx.Bucket([]byte(externalBucket))
-		if external != nil {
-			external.DeleteBucket([]byte(id))
+		for _, id := range ids {
+			if err := s.clear(tx, id); err != nil {
+				return err
+			}
 		}
-		main := tx.Bucket([]byte(mainBucket))
-		if main == nil {
-			return nil
-		}
-		b := main.Bucket([]byte(id))
-		if b == nil {
-			return nil
-		}
-		si, err := newStorageItem(id, b, s)
-		if err != nil {
-			return err
-		}
-		if indexes := si.Indexes(); len(indexes) > 0 {
-			b := tx.Bucket([]byte(indexBucket))
-			if b != nil {
-				for _, index := range indexes {
-					if err := b.Delete([]byte(indexKey(index, id))); err != nil {
-						return err
-					}
+		return nil
+	}))
+}
+
+func (s *Store) clear(tx *bolt.Tx, id string) error {
+	external := tx.Bucket([]byte(externalBucket))
+	if external != nil {
+		external.DeleteBucket([]byte(id))
+	}
+	main := tx.Bucket([]byte(mainBucket))
+	if main == nil {
+		return nil
+	}
+	b := main.Bucket([]byte(id))
+	if b == nil {
+		return nil
+	}
+	si, err := newStorageItem(id, b, s)
+	if err != nil {
+		return err
+	}
+	if indexes := si.Indexes(); len(indexes) > 0 {
+		b := tx.Bucket([]byte(indexBucket))
+		if b != nil {
+			for _, index := range indexes {
+				if err := b.Delete([]byte(indexKey(index, id))); err != nil {
+					return err
 				}
 			}
 		}
-		return main.DeleteBucket([]byte(id))
-	}))
+	}
+	return main.DeleteBucket([]byte(id))
 }
 
 func (s *Store) ClearOrphans() (int, error) {

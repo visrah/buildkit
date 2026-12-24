@@ -458,7 +458,15 @@ func (cr *cacheRecord) mount(ctx context.Context) (_ snapshot.Mountable, rerr er
 }
 
 // call when holding the manager lock
-func (cr *cacheRecord) remove(ctx context.Context, removeSnapshot bool) (rerr error) {
+func (cr *cacheRecord) remove(ctx context.Context, removeSnapshot bool) error {
+	return cr.removeWith(ctx, removeSnapshot, cr.cm.MetadataStore.Clear)
+}
+
+// removeWith is remove with the caller deciding how metadata gets cleared.
+// clearMetadata is only called once the record's leases are gone. A caller that
+// delays the clearing must have marked the record deleted, and keep holding
+// cm.mu until it is done.
+func (cr *cacheRecord) removeWith(ctx context.Context, removeSnapshot bool, clearMetadata func(id string) error) (rerr error) {
 	defer func() {
 		l := bklog.G(ctx).WithFields(map[string]any{
 			"id":             cr.ID(),
@@ -484,7 +492,7 @@ func (cr *cacheRecord) remove(ctx context.Context, removeSnapshot bool) (rerr er
 			return errors.Wrapf(err, "failed to delete compression variant lease for %s", cr.ID())
 		}
 	}
-	if err := cr.cm.MetadataStore.Clear(cr.ID()); err != nil {
+	if err := clearMetadata(cr.ID()); err != nil {
 		return errors.Wrapf(err, "failed to delete metadata of %s", cr.ID())
 	}
 	if err := cr.release(ctx); err != nil {

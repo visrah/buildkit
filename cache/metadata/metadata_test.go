@@ -480,3 +480,36 @@ func TestCommitAll(t *testing.T) {
 	_, ok := s.Get("baz")
 	require.False(t, ok)
 }
+
+func TestClearAll(t *testing.T) {
+	t.Parallel()
+
+	s, err := NewStore(filepath.Join(t.TempDir(), "storage.db"))
+	require.NoError(t, err)
+	defer s.Close()
+
+	for _, id := range []string{"foo", "bar", "baz"} {
+		si, _ := s.Get(id)
+		v, err := NewValue(id)
+		require.NoError(t, err)
+		v.Index = "idx:" + id
+		require.NoError(t, si.Update(func(b *bolt.Bucket) error {
+			return si.SetValue(b, "key", v)
+		}))
+		require.NoError(t, si.SetExternal("ext", []byte(id)))
+	}
+
+	require.NoError(t, s.ClearAll(nil))
+	require.NoError(t, s.ClearAll([]string{"foo", "bar", "missing"}))
+
+	all, err := s.All()
+	require.NoError(t, err)
+	require.Len(t, all, 1)
+	require.Equal(t, "baz", all[0].ID())
+
+	for id, expected := range map[string]int{"foo": 0, "bar": 0, "baz": 1} {
+		found, err := s.Search(t.Context(), "idx:"+id, false)
+		require.NoError(t, err)
+		require.Len(t, found, expected)
+	}
+}
