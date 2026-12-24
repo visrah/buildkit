@@ -438,3 +438,45 @@ func TestIndexReplacementRollback(t *testing.T) {
 		require.Equal(t, want, exists)
 	}
 }
+
+func TestCommitAll(t *testing.T) {
+	t.Parallel()
+
+	p := filepath.Join(t.TempDir(), "storage.db")
+	s, err := NewStore(p)
+	require.NoError(t, err)
+
+	var items []*StorageItem
+	for _, id := range []string{"foo", "bar", "baz"} {
+		si, ok := s.Get(id)
+		require.False(t, ok)
+		items = append(items, si)
+	}
+	require.NoError(t, s.CommitAll(items))
+	require.NoError(t, s.CommitAll(nil))
+
+	// The last item has nothing queued.
+	for _, si := range items[:2] {
+		v, err := NewValue(si.ID())
+		require.NoError(t, err)
+		si.Queue(func(b *bolt.Bucket) error {
+			return si.SetValue(b, "key", v)
+		})
+	}
+	require.NoError(t, s.CommitAll(items))
+	require.NoError(t, s.Close())
+
+	s, err = NewStore(p)
+	require.NoError(t, err)
+	defer s.Close()
+
+	for _, id := range []string{"foo", "bar"} {
+		si, ok := s.Get(id)
+		require.True(t, ok)
+		var got string
+		require.NoError(t, si.Get("key").Unmarshal(&got))
+		require.Equal(t, id, got)
+	}
+	_, ok := s.Get("baz")
+	require.False(t, ok)
+}

@@ -224,15 +224,23 @@ func (s *Store) ClearOrphans() (int, error) {
 	return n, errors.WithStack(err)
 }
 
+func itemBucket(tx *bolt.Tx, id string) (*bolt.Bucket, error) {
+	b, err := tx.CreateBucketIfNotExists([]byte(mainBucket))
+	if err != nil {
+		return nil, errors.WithStack(err)
+	}
+	b, err = b.CreateBucketIfNotExists([]byte(id))
+	if err != nil {
+		return nil, errors.WithStack(err)
+	}
+	return b, nil
+}
+
 func (s *Store) Update(id string, fn func(b *bolt.Bucket) error) error {
 	return errors.WithStack(s.db.Update(func(tx *bolt.Tx) error {
-		b, err := tx.CreateBucketIfNotExists([]byte(mainBucket))
+		b, err := itemBucket(tx, id)
 		if err != nil {
-			return errors.WithStack(err)
-		}
-		b, err = b.CreateBucketIfNotExists([]byte(id))
-		if err != nil {
-			return errors.WithStack(err)
+			return err
 		}
 		return fn(b)
 	}))
@@ -386,21 +394,55 @@ func (s *StorageItem) Queue(fn func(b *bolt.Bucket) error) {
 	s.queue = append(s.queue, fn)
 }
 
+// CommitAll commits the queued changes of all items in a single transaction, so
+// that they are synced to disk once. Items must be distinct and belong to s.
+// Calls with overlapping items must not run concurrently.
+func (s *Store) CommitAll(items []*StorageItem) error {
+	// Same lock order as Commit: queue locks before the database.
+	queued := false
+	for _, si := range items {
+		si.qmu.Lock()
+		defer si.qmu.Unlock()
+		queued = queued || len(si.queue) > 0
+	}
+	if !queued {
+		return nil
+	}
+	return errors.WithStack(s.db.Update(func(tx *bolt.Tx) error {
+		for _, si := range items {
+			if len(si.queue) == 0 {
+				continue
+			}
+			b, err := itemBucket(tx, si.id)
+			if err != nil {
+				return err
+			}
+			if err := si.runQueue(b); err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+}
+
+// runQueue applies the queued changes to b. The caller holds qmu.
+func (s *StorageItem) runQueue(b *bolt.Bucket) error {
+	for _, fn := range s.queue {
+		if err := fn(b); err != nil {
+			return errors.WithStack(err)
+		}
+	}
+	s.queue = s.queue[:0]
+	return nil
+}
+
 func (s *StorageItem) Commit() error {
 	s.qmu.Lock()
 	defer s.qmu.Unlock()
 	if len(s.queue) == 0 {
 		return nil
 	}
-	return errors.WithStack(s.Update(func(b *bolt.Bucket) error {
-		for _, fn := range s.queue {
-			if err := fn(b); err != nil {
-				return errors.WithStack(err)
-			}
-		}
-		s.queue = s.queue[:0]
-		return nil
-	}))
+	return errors.WithStack(s.Update(s.runQueue))
 }
 
 func (s *StorageItem) Indexes() (out []string) {

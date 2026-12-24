@@ -1286,20 +1286,23 @@ func (cm *cacheManager) pruneOnce(ctx context.Context, ch chan client.UsageInfo,
 		cm.mu.Unlock()
 	}
 
-	for i, cr := range toDelete {
-		// only remove single record at a time
-		if i < batchSize {
-			cr.dead = true
-			// mark metadata as deleted in case we crash before cleanup finished
-			if err := cr.queueDeleted(); err != nil {
-				releaseLocks()
-				return 0, 0, err
-			}
-			if err := cr.commitMetadata(); err != nil {
-				releaseLocks()
-				return 0, 0, err
-			}
+	// mark metadata as deleted in case we crash before cleanup finished. The
+	// batch is marked in one transaction to sync to disk only once.
+	marked := make([]*metadata.StorageItem, 0, batchSize)
+	for _, cr := range toDelete[:batchSize] {
+		cr.dead = true
+		if err := cr.queueDeleted(); err != nil {
+			releaseLocks()
+			return 0, 0, err
 		}
+		marked = append(marked, cr.si)
+	}
+	if err := cm.MetadataStore.CommitAll(marked); err != nil {
+		releaseLocks()
+		return 0, 0, err
+	}
+
+	for _, cr := range toDelete {
 		cr.mu.Unlock()
 		cr.released = true
 	}
