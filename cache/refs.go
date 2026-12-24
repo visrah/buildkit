@@ -1659,11 +1659,10 @@ func (sr *mutableRef) commit() (_ *immutableRef, rerr error) {
 		}
 	}
 
-	if err := initializeMetadata(rec.cacheMetadata, rec.parentRefs); err != nil {
+	// md is written once, with everything queued on it below.
+	if err := queueInitialMetadata(rec.cacheMetadata, rec.parentRefs); err != nil {
 		return nil, err
 	}
-
-	sr.cm.records[id] = rec
 
 	if err := sr.commitMetadata(); err != nil {
 		return nil, err
@@ -1676,6 +1675,7 @@ func (sr *mutableRef) commit() (_ *immutableRef, rerr error) {
 	if err := md.commitMetadata(); err != nil {
 		return nil, err
 	}
+	sr.cm.records[id] = rec
 
 	ref := rec.ref(true, sr.descHandlers, nil)
 	sr.equalImmutable = ref

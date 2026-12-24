@@ -350,7 +350,7 @@ func (cm *cacheManager) GetByBlob(ctx context.Context, desc ocispecs.Descriptor,
 		cacheMetadata: md,
 	}
 
-	if err := initializeMetadata(rec.cacheMetadata, rec.parentRefs, opts...); err != nil {
+	if err := queueInitialMetadata(rec.cacheMetadata, rec.parentRefs, opts...); err != nil {
 		return nil, err
 	}
 
@@ -578,7 +578,7 @@ func (cm *cacheManager) getRecord(ctx context.Context, id string, opts ...RefOpt
 		}
 	}
 
-	if err := initializeMetadata(rec.cacheMetadata, rec.parentRefs, opts...); err != nil {
+	if err := queueInitialMetadata(rec.cacheMetadata, rec.parentRefs, opts...); err != nil {
 		return nil, err
 	}
 
@@ -729,7 +729,7 @@ func (cm *cacheManager) New(ctx context.Context, s ImmutableRef, sess session.Gr
 	}
 
 	opts = append(opts, withSnapshotID(snapshotID))
-	if err := initializeMetadata(rec.cacheMetadata, rec.parentRefs, opts...); err != nil {
+	if err := queueInitialMetadata(rec.cacheMetadata, rec.parentRefs, opts...); err != nil {
 		return nil, err
 	}
 
@@ -1672,7 +1672,17 @@ func withSnapshotID(id string) RefOption {
 	})
 }
 
+// initializeMetadata persists the initial metadata of a new record.
 func initializeMetadata(m *cacheMetadata, parents parentRefs, opts ...RefOption) error {
+	if err := queueInitialMetadata(m, parents, opts...); err != nil {
+		return err
+	}
+	return m.commitMetadata()
+}
+
+// queueInitialMetadata is initializeMetadata for callers that commit right
+// after, so that the record is written in one transaction.
+func queueInitialMetadata(m *cacheMetadata, parents parentRefs, opts ...RefOption) error {
 	if tm := m.GetCreatedAt(); !tm.IsZero() {
 		return nil
 	}
@@ -1715,7 +1725,7 @@ func initializeMetadata(m *cacheMetadata, parents parentRefs, opts ...RefOption)
 		}
 	}
 
-	return m.commitMetadata()
+	return nil
 }
 
 func adaptUsageInfo(info *client.UsageInfo) filters.Adaptor {
