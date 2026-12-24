@@ -4301,8 +4301,12 @@ func TestRecordLeaseIsAtomic(t *testing.T) {
 	})
 	require.ErrorIs(t, err, expected)
 
-	require.NoError(t, cm.createRecordLease(ctx, "created", func(ctx context.Context, l leases.Lease) error {
-		return cm.LeaseManager.AddResource(ctx, l, leases.Resource{ID: "snap", Type: "snapshots/native"})
+	require.NoError(t, cm.createRecordLease(ctx, "created", func(txCtx context.Context, l leases.Lease) error {
+		// Not committed yet, so not visible outside the transaction.
+		ls, err := co.lm.List(ctx)
+		require.NoError(t, err)
+		require.Empty(t, ls)
+		return cm.LeaseManager.AddResource(txCtx, l, leases.Resource{ID: "snap", Type: "snapshots/native"})
 	}))
 
 	ls, err := co.lm.List(ctx)
