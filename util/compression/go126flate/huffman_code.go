@@ -7,9 +7,10 @@
 package go126flate
 
 import (
+	"cmp"
 	"math"
 	"math/bits"
-	"sort"
+	"slices"
 )
 
 // hcode is a huffman code with a bit code and bit length.
@@ -311,36 +312,26 @@ func (h *huffmanEncoder) generate(freq []int32, maxBits int32) {
 
 type byLiteral []literalNode
 
+// The orderings below are total because literals are unique, so any sorting
+// algorithm produces the same result.
 func (s *byLiteral) sort(a []literalNode) {
 	*s = byLiteral(a)
-	sort.Sort(s)
+	slices.SortFunc(a, func(x, y literalNode) int {
+		return int(x.literal) - int(y.literal)
+	})
 }
-
-func (s byLiteral) Len() int { return len(s) }
-
-func (s byLiteral) Less(i, j int) bool {
-	return s[i].literal < s[j].literal
-}
-
-func (s byLiteral) Swap(i, j int) { s[i], s[j] = s[j], s[i] }
 
 type byFreq []literalNode
 
 func (s *byFreq) sort(a []literalNode) {
 	*s = byFreq(a)
-	sort.Sort(s)
+	slices.SortFunc(a, func(x, y literalNode) int {
+		if x.freq != y.freq {
+			return cmp.Compare(x.freq, y.freq)
+		}
+		return int(x.literal) - int(y.literal)
+	})
 }
-
-func (s byFreq) Len() int { return len(s) }
-
-func (s byFreq) Less(i, j int) bool {
-	if s[i].freq == s[j].freq {
-		return s[i].literal < s[j].literal
-	}
-	return s[i].freq < s[j].freq
-}
-
-func (s byFreq) Swap(i, j int) { s[i], s[j] = s[j], s[i] }
 
 func reverseBits(number uint16, bitLength byte) uint16 {
 	return bits.Reverse16(number << (16 - bitLength))

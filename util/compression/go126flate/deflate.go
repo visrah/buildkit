@@ -3,7 +3,9 @@
 // license that can be found in the LICENSE file.
 
 // Code generated from Go 1.26.5 commit c19862e5f8415b4f24b189d065ed739517c548ba; DO NOT EDIT.
-// Local change: matchLen compares eight bytes at a time. Output is unchanged.
+// Local changes, none of which affect the output: matchLen compares eight bytes
+// at a time, the Huffman sorts use slices.SortFunc and findMatch keeps values in
+// locals.
 
 package go126flate
 
@@ -260,6 +262,8 @@ func (d *compressor) findMatch(pos int, prevHead int, prevLength int, lookahead 
 	wPos := win[pos:]
 	minIndex := pos - windowSize
 
+	// Held in locals so that the chain walk does not reload them from d.
+	hashPrev, hashOffset := &d.hashPrev, d.hashOffset
 	for i := prevHead; tries > 0; tries-- {
 		if wEnd == win[i+length] {
 			n := matchLen(win[i:], wPos, minMatchLook)
@@ -279,7 +283,7 @@ func (d *compressor) findMatch(pos int, prevHead int, prevLength int, lookahead 
 			// hashPrev[i & windowMask] has already been overwritten, so stop now.
 			break
 		}
-		i = int(d.hashPrev[i&windowMask]) - d.hashOffset
+		i = int(hashPrev[i&windowMask]) - hashOffset
 		if i < minIndex || i < 0 {
 			break
 		}
