@@ -39,7 +39,8 @@ func TestEnvList(t *testing.T) {
 				require.Equal(t, wantV, v, "key %q", k)
 			}
 		}
-		check() // before the map is built
+		check() // scanning the list
+		check() // past maxEnvScans lookups, from the map
 		require.Equal(t, len(order), len(env.Keys()))
 		var arr []string
 		for _, k := range order {
@@ -49,6 +50,6 @@ func TestEnvList(t *testing.T) {
 		if len(order) > 0 {
 			require.Equal(t, order, env.Keys())
 		}
-		check() // after the map is built
+		check() // after Keys
 	}
 }

@@ -398,15 +398,16 @@ func getSecurity(s State) func(context.Context, *Constraints) (pb.SecurityMode, 
 }
 
 type EnvList struct {
-	parent *EnvList
-	key    string
-	value  string
-	del    bool
-	once   sync.Once
-	ready  atomic.Bool // values and keys have been built
-	l      int
-	values map[string]string
-	keys   []string
+	parent  *EnvList
+	key     string
+	value   string
+	del     bool
+	once    sync.Once
+	ready   atomic.Bool // values and keys have been built
+	lookups atomic.Int32
+	l       int
+	values  map[string]string
+	keys    []string
 }
 
 func (e *EnvList) AddOrReplace(k, v string) *EnvList {
@@ -462,13 +463,21 @@ func (e *EnvList) makeValues() {
 	e.ready.Store(true)
 }
 
+// maxEnvScans is the number of lookups on a list before a map is built for it.
+const maxEnvScans = 8
+
 func (e *EnvList) Get(k string) (string, bool) {
 	if e.ready.Load() {
 		v, ok := e.values[k]
 		return v, ok
 	}
 	// Scanning the list is cheaper than building a map for a list that is
-	// often only queried once.
+	// only queried a few times.
+	if e.lookups.Add(1) > maxEnvScans {
+		e.once.Do(e.makeValues)
+		v, ok := e.values[k]
+		return v, ok
+	}
 	for n := e; n.parent != nil; n = n.parent {
 		if n.key == k {
 			if n.del {

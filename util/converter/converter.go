@@ -113,7 +113,8 @@ func (c *conversion) convert(ctx context.Context, cs content.Store, desc ocispec
 	if err != nil {
 		return nil, err
 	}
-	zw = &onceWriteCloser{WriteCloser: zw}
+	// Decompress and hash while compressing.
+	zw = &onceWriteCloser{WriteCloser: compression.Pipeline(zw)}
 	defer zw.Close()
 
 	// convert this layer
