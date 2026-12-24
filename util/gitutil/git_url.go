@@ -93,8 +93,12 @@ func ParseURL(remote string) (*GitURL, error) {
 		return FromURL(url)
 	}
 
-	if url, err := sshutil.ParseSCPStyleURL(remote); err == nil {
-		return fromSCPStyleURL(url)
+	// Most inputs are plain paths. Check first so that they do not pay for
+	// building a parse error that is discarded.
+	if sshutil.IsImplicitSSHTransport(remote) {
+		if url, err := sshutil.ParseSCPStyleURL(remote); err == nil {
+			return fromSCPStyleURL(url)
+		}
 	}
 
 	return nil, ErrUnknownProtocol
