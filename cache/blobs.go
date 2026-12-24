@@ -62,6 +62,17 @@ func (sr *immutableRef) computeBlobChain(ctx context.Context, createIfNeeded boo
 		return err
 	}
 
+	if !comp.Force {
+		if sr.hasCompleteBlobChain() {
+			return nil
+		}
+		// Without permission to create blobs, one missing layer decides the
+		// result. Forced compression still converts the blobs that do exist.
+		if !createIfNeeded && sr.isMissingBlob() {
+			return errors.WithStack(ErrNoBlobs)
+		}
+	}
+
 	if isTypeWindows(sr) {
 		ctx = winlayers.UseWindowsLayerMode(ctx)
 	}
@@ -74,7 +85,40 @@ func (sr *immutableRef) computeBlobChain(ctx context.Context, createIfNeeded boo
 	return computeBlobChain(ctx, sr, createIfNeeded, comp, s, filter)
 }
 
+// hasCompleteBlobChain reports whether sr is a plain layer chain in which every
+// record already has its blob and chain IDs, leaving nothing to compute unless
+// compression is forced. Every ancestor is checked: a record can have chain IDs
+// while its parents have no blobs, if it was first computed as part of a diff.
+// Merge and diff records always report false.
+func (sr *immutableRef) hasCompleteBlobChain() bool {
+	for r := sr; r != nil; r = r.layerParent {
+		if k := r.kind(); k != Layer && k != BaseLayer {
+			return false
+		}
+		if r.getBlob() == "" || r.getChainID() == "" || r.getBlobChainID() == "" {
+			return false
+		}
+	}
+	return true
+}
+
+// isMissingBlob reports whether any layer in the chain of sr has no blob yet.
+func (sr *immutableRef) isMissingBlob() bool {
+	// The topmost layer is the most likely to be missing one.
+	if k := sr.kind(); (k == Layer || k == BaseLayer) && sr.getBlob() == "" {
+		return true
+	}
+	missing := false
+	sr.layerWalk(func(layer *immutableRef) {
+		missing = missing || layer.getBlob() == ""
+	})
+	return missing
+}
+
 func computeBlobChain(ctx context.Context, sr *immutableRef, createIfNeeded bool, comp compression.Config, s session.Group, filter map[string]struct{}) error {
+	if !comp.Force && sr.hasCompleteBlobChain() {
+		return nil
+	}
 	eg, ctx := errgroup.WithContext(ctx)
 	switch sr.kind() {
 	case Merge:

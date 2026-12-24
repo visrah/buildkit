@@ -4128,3 +4128,58 @@ func (c *chainRefChecker) Exists(_ string, blobs []digest.Digest) bool {
 	defer c.mu.Unlock()
 	return c.chain != nil && slices.Equal(c.chain, blobs)
 }
+
+func TestGetRemotesWithoutCreatingBlobs(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS != "linux" {
+		t.Skipf("unsupported GOOS: %s", runtime.GOOS)
+	}
+	ctx := namespaces.WithNamespace(t.Context(), "buildkit-test")
+
+	snapshotter, err := native.NewSnapshotter(filepath.Join(t.TempDir(), "snapshots"))
+	require.NoError(t, err)
+	co, cleanup, err := newCacheManager(ctx, t, cmOpt{
+		snapshotter:     snapshotter,
+		snapshotterName: "native",
+	})
+	require.NoError(t, err)
+	t.Cleanup(cleanup)
+	cm := co.manager
+
+	ctx, done, err := leaseutil.WithLease(ctx, co.lm, leaseutil.MakeTemporary)
+	require.NoError(t, err)
+	defer done(t.Context())
+
+	var chain []ImmutableRef
+	var parent ImmutableRef
+	for range 3 {
+		active, err := cm.New(ctx, parent, nil)
+		require.NoError(t, err)
+		parent, err = active.Commit(ctx)
+		require.NoError(t, err)
+		chain = append(chain, parent)
+	}
+	top := chain[len(chain)-1]
+	refCfg := config.RefConfig{Compression: compression.New(compression.Default)}
+
+	// A diff that reuses the topmost layer only computes that layer's blob. It
+	// must not make the whole chain below that layer look complete.
+	diff, err := cm.Diff(ctx, chain[1], top, nil)
+	require.NoError(t, err)
+
+	_, err = top.GetRemotes(ctx, false, refCfg, false, nil)
+	require.ErrorIs(t, err, ErrNoBlobs)
+
+	_, err = diff.GetRemotes(ctx, true, refCfg, false, nil)
+	require.NoError(t, err)
+	_, err = top.GetRemotes(ctx, false, refCfg, false, nil)
+	require.ErrorIs(t, err, ErrNoBlobs)
+
+	created, err := top.GetRemotes(ctx, true, refCfg, false, nil)
+	require.NoError(t, err)
+	require.Len(t, created[0].Descriptors, 3)
+
+	existing, err := top.GetRemotes(ctx, false, refCfg, false, nil)
+	require.NoError(t, err)
+	require.Equal(t, created[0].Descriptors, existing[0].Descriptors)
+}
